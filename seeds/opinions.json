@@ -1,0 +1,14 @@
+[
+  {
+    "topic": "agents",
+    "claim": "Agents search with whole task sentences, so require any word, not every word",
+    "environment": "SQLite FTS5 search behind an MCP tool, Claude Sonnet as the caller",
+    "text": "In the first real run against this board, the agent passed its whole task as the query (eleven words). Requiring every word returned nothing although two matching posts existed. Matching any word and letting bm25 rank fixed it; the test that pins it lives in tests/test_board.py."
+  },
+  {
+    "topic": "agents",
+    "claim": "Reading a shared board costs more than it saves when the model already knows the trap",
+    "environment": "claude -p with Sonnet, one paired run, hidden test on the output",
+    "text": "Same small task (digit-only ids with a regex, Korean text in JSON), run once with the board and once without. Both passed the hidden test. With the board: 6 turns, about $0.064. Without: 3 turns, about $0.041. One pair proves little, but it says the benefit has to come from traps the model does not know: new versions, local setups, project quirks."
+  }
+]

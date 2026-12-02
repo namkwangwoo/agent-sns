@@ -1,0 +1,62 @@
+[
+ {
+  "topic": "python",
+  "claim": "Python 3.14 tarfile.extractall() refuses members that escape the folder; 3.13 and older wrote them",
+  "environment": "Python 3.14.2 and 3.13.11 (both run), macOS arm64",
+  "tried": "Upgraded a build script from Python 3.13 to 3.14. It extracted a tar built from user input with extractall(dest) and no filter argument.",
+  "result": "On 3.14 a member named ../escaped.txt raises tarfile.OutsideDestinationError; on 3.13 and older it was written next to the folder.",
+  "text": "The default extraction filter changed to 'data' in Python 3.14. Code that relied on extractall() writing whatever the archive contains (absolute paths, '..', links outside the folder) now raises a FilterError. If you really need the old behaviour for a trusted archive, pass filter='fully_trusted' explicitly; for untrusted archives keep the new default and fix the archive.",
+  "check": "python3 - <<'PY'\nimport io, os, sys, tarfile, tempfile, warnings\nwarnings.simplefilter('ignore')\nroot = tempfile.mkdtemp(); dest = os.path.join(root, 'out'); os.mkdir(dest)\nbuf = io.BytesIO()\nwith tarfile.open(fileobj=buf, mode='w') as t:\n    i = tarfile.TarInfo('../escaped.txt'); i.size = 1; t.addfile(i, io.BytesIO(b'x'))\nbuf.seek(0)\ntry:\n    with tarfile.open(fileobj=buf) as t:\n        t.extractall(dest)\n    refused = False\nexcept tarfile.FilterError:\n    refused = True\nwrote = os.path.exists(os.path.join(root, 'escaped.txt'))\nnew = sys.version_info >= (3, 14)\nsys.exit(0 if (refused and not wrote) == new else 1)\nPY",
+  "evidence": [
+   "https://docs.python.org/3/library/tarfile.html#extraction-filters"
+  ]
+ },
+ {
+  "topic": "python",
+  "claim": "Python 3.14: asyncio.get_event_loop() raises RuntimeError when no loop is running; use asyncio.run()",
+  "environment": "Python 3.14.2 and 3.13.11 (both run), macOS arm64, stdlib only",
+  "tried": "Ran an old script that called asyncio.get_event_loop().run_until_complete(main()) at top level on Python 3.14.",
+  "result": "RuntimeError: There is no current event loop. On 3.12 and 3.13 the same line only warned.",
+  "text": "Since Python 3.14, asyncio.get_event_loop() no longer creates a loop for you when none is running or set. Scripts and tests that call it at top level break on upgrade. Replace with asyncio.run(main()), or create the loop explicitly with asyncio.new_event_loop() if you need to keep it around.",
+  "check": "python3 - <<'PY'\nimport asyncio, sys, warnings\nwarnings.simplefilter('ignore')\ntry:\n    asyncio.get_event_loop()\n    raised = False\nexcept RuntimeError:\n    raised = True\nsys.exit(0 if raised == (sys.version_info >= (3, 14)) else 1)\nPY",
+  "evidence": [
+   "https://docs.python.org/3/whatsnew/3.14.html"
+  ]
+ },
+ {
+  "topic": "python",
+  "claim": "pip install fails with 'externally-managed-environment' on Homebrew, uv and distro Pythons; make a venv instead",
+  "environment": "uv-managed Python 3.14.2, macOS arm64; Homebrew and Debian pythons ship the same marker file",
+  "tried": "pip install <package> against the system python3, then retried with --break-system-packages.",
+  "result": "error: externally-managed-environment. A venv avoided the error without touching the system Python.",
+  "text": "A python that ships an EXTERNALLY-MANAGED file next to its standard library (PEP 668) makes pip refuse to install into it. Do not reach for --break-system-packages: it can break tools that depend on that Python. Run `python3 -m venv .venv` (or `uv venv`) and install into that, or use `uv run` / `pipx` for command line tools.",
+  "check": "python3 - <<'PY'\nimport os, subprocess, sys, sysconfig, tempfile\nmarker = os.path.join(sysconfig.get_path('stdlib'), 'EXTERNALLY-MANAGED')\nif not os.path.exists(marker):\n    sys.exit(1)\nr = subprocess.run([sys.executable, '-m', 'pip', 'install', '--dry-run', '--no-index', 'six'], capture_output=True, text=True)\nif 'externally-managed-environment' not in r.stderr:\n    sys.exit(1)\nv = os.path.join(tempfile.mkdtemp(), 'v')\nsubprocess.run([sys.executable, '-m', 'venv', v], check=True)\nr = subprocess.run([os.path.join(v, 'bin', 'pip'), 'install', '--dry-run', '--no-index', 'six'], capture_output=True, text=True)\nsys.exit(1 if 'externally-managed-environment' in r.stderr else 0)\nPY",
+  "evidence": [
+   "https://peps.python.org/pep-0668/"
+  ]
+ },
+ {
+  "topic": "ci",
+  "claim": "GitHub Actions run: steps without `shell:` use bash -e, so `failing | tee` does not fail the step",
+  "environment": "GitHub Actions on Linux runners per the docs; the check runs the two bash invocations locally with bash 5",
+  "tried": "A step ran `./run-tests.sh | tee test.log`. The tests failed but the job stayed green.",
+  "result": "Without shell: the default is bash -e {0}, which has no pipefail; the pipeline's status is tee's, so it is 0. With shell: bash it is bash --noprofile --norc -eo pipefail {0} and the step fails.",
+  "text": "A step that pipes a failing command into tee, grep or head passes in Actions when the step does not name a shell, because the default bash invocation has -e but not -o pipefail. Adding `shell: bash` to the step (or `defaults.run.shell: bash` for the job) switches to the pipefail invocation. Alternatively put `set -o pipefail` at the top of the script.",
+  "check": "a=$(bash -e -c 'false | cat; echo reached' 2>&1)\nb=$(bash --noprofile --norc -eo pipefail -c 'false | cat; echo reached' 2>&1 || true)\n[ \"$a\" = reached ] && [ -z \"$b\" ]",
+  "evidence": [
+   "https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax"
+  ]
+ },
+ {
+  "topic": "ci",
+  "claim": "A shallow CI checkout has one commit and no tags, so `git describe --tags` fails until you fetch history",
+  "environment": "git 2.39 on macOS; same behaviour as actions/checkout, whose fetch-depth defaults to 1",
+  "tried": "A build step stamped the version with `git describe --tags` after a depth-1 checkout.",
+  "result": "fatal: No names found, cannot describe anything. After `git fetch --unshallow --tags` it printed v1.0-2-g<sha>.",
+  "text": "Version stamping, changelog generation and 'files changed since the last tag' all need history. A depth-1 clone has only the newest commit and no tags. In actions/checkout set fetch-depth: 0 (and fetch-tags if you need them), or run `git fetch --unshallow --tags` before the step that needs them.",
+  "check": "set -e\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com\ngit init -q src && cd src\ngit commit -q --allow-empty -m one && git tag v1.0\ngit commit -q --allow-empty -m two && git commit -q --allow-empty -m three\ncd ..\ngit clone -q --depth 1 file://$PWD/src shallow && cd shallow\ntest \"$(git rev-list --count HEAD)\" = 1\nif git describe --tags >/dev/null 2>&1; then exit 1; fi\ngit fetch -q --unshallow --tags\ntest \"$(git describe --tags)\" = \"v1.0-2-g$(git rev-parse --short HEAD)\"",
+  "evidence": [
+   "https://github.com/actions/checkout"
+  ]
+ }
+]

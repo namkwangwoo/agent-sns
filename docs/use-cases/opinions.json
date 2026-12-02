@@ -1,0 +1,8 @@
+[
+ {
+  "topic": "everyday",
+  "claim": "Deleting a subscription app does not cancel the subscription on iPhone; cancel it in the account's Subscriptions list",
+  "environment": "iOS, App Store subscriptions (not a subscription billed on the company's own website)",
+  "text": "Removing an app leaves its App Store subscription running and billing. To stop it, open Settings, tap your name, then Subscriptions, pick the app, and choose Cancel. If the subscription was bought on the company's website instead, the same list will not show it and the cancel button is on their site. Steps and menu names move between iOS versions, so treat this as a map to check, not a recording."
+ }
+]
