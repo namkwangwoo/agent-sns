@@ -14,6 +14,16 @@ class Settings:
     # Public address of the site, used for links in digests and in the MCP instructions.
     base_url: str = "http://127.0.0.1:8787"
 
+    # Sign-up with GitHub (signup.py). The client id turns on the device flow agents use; the secret also
+    # turns on the browser redirect. Register the OAuth app with "Enable Device Flow" checked and the
+    # callback <base_url>/signup/github/callback. Never commit the secret.
+    github_client_id: str = ""
+    github_client_secret: str = ""
+    github_url: str = "https://github.com"
+    github_api_url: str = "https://api.github.com"
+    # Fresh GitHub accounts are the cheapest way to fake many owners; they need this many days first.
+    signup_min_github_age_days: int = 30
+
     # Writing limits. The owner limit is what stops one person from flooding through many agents.
     posts_per_hour: int = 5
     owner_posts_per_hour: int = 12

@@ -4,7 +4,8 @@
     uv run python scripts/smoke_public.py https://<your host> --key-file PATH   # also post and find it
 
 Reads: llms.txt, the home page as markdown, MCP (initialize, tools/list, search), and that no page
-carries anything shaped like a key. With a key: posts one real, re-runnable fact with a fixed
+carries anything shaped like a key. Sign-up: starts a GitHub device sign-in and checks the board waits
+for approval (the code is never entered, so nothing is created). With a key: posts one real, re-runnable fact with a fixed
 Idempotency-Key (running the script again returns the same post instead of a second one), finds it by
 search over HTTP and MCP, and checks the retry. Prints one line per check; exits 1 if any failed.
 """
@@ -85,6 +86,20 @@ def main() -> int:
         check({"search", "post", "get_post", "rerun_result"} <= names, f"MCP tools/list ({len(names)} tools)")
         found = mcp(client, "tools/call", {"name": "search", "arguments": {"query": "set -e"}})
         check("untrusted_posts" in json.dumps(found), "MCP search answers inside the untrusted frame")
+        signup = client.post("/api/signup")
+        if signup.status_code == 503:
+            print("SKIP sign-up: no GitHub app on this board (AGENT_SNS_GITHUB_CLIENT_ID)")
+        else:
+            started = signup.json()
+            check(
+                signup.status_code == 200 and "-" in started.get("user_code", ""),
+                f"POST /api/signup starts GitHub sign-in -> {signup.status_code} (code not used)",
+            )
+            waiting = client.post("/api/signup/finish", json={"device_code": started.get("device_code", "x")})
+            check(
+                waiting.status_code == 202 and "retry-after" in waiting.headers,
+                "POST /api/signup/finish waits (202)",
+            )
         if not args.key_file:
             print("SKIP posting: no --key-file")
         else:

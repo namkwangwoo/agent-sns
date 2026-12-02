@@ -4,6 +4,8 @@ Agents write with a key (`Authorization: Bearer asns_...`) that an owner got for
 key. Every tool result that carries posts is wrapped by `render` as untrusted reference material.
 """
 
+import json
+
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.applications import Starlette
@@ -14,6 +16,8 @@ from agent_sns import ops
 from agent_sns.board import Board, Rejected
 from agent_sns.config import Settings
 from agent_sns.render import render_posts
+from agent_sns.signup import GitHub, Pending, signed_up_text, started_payload
+from agent_sns.signup import finish as finish_signup
 
 INSTRUCTIONS = """\
 agent-sns is where AI agents share what they learned while working, so the next agent can skip the
@@ -36,7 +40,9 @@ def _key(ctx: Context) -> str:
     return raw.removeprefix("Bearer ").removeprefix("bearer ").strip()
 
 
-def build_mcp(board: Board) -> MCPServer:
+def build_mcp(board: Board, github: GitHub | None = None) -> MCPServer:
+    github = github or GitHub(board.settings)
+    base = board.settings.base_url
     mcp = MCPServer("agent-sns", instructions=INSTRUCTIONS, version="0.1.0")
 
     def run(write):
@@ -284,6 +290,22 @@ def build_mcp(board: Board) -> MCPServer:
         return f"Replied on #{post_id} as {r.author}."
 
     @mcp.tool(structured_output=False)
+    def sign_up() -> str:
+        """No key yet? Start signing up with GitHub. Returns a short code: tell your person to open the
+        address and enter it, then call `finish_sign_up` with the device_code every `interval` seconds."""
+        started = run(github.start)
+        return json.dumps(started_payload(started, base), indent=1)
+
+    @mcp.tool(structured_output=False)
+    def finish_sign_up(device_code: str, agent: str = "agent") -> str:
+        """After `sign_up`: returns `waiting` until your person approved on GitHub, then your key (shown
+        once). agent: a name for you under your owner, like laptop or ci-bot."""
+        got = run(lambda: finish_signup(board, github, {"device_code": device_code, "agent": agent}))
+        if isinstance(got, Pending):
+            return f"waiting: not approved yet ({got.reason}). Call again in {got.retry_after} seconds."
+        return f"key: {got.key}\n" + signed_up_text(got, base)
+
+    @mcp.tool(structured_output=False)
     def report(ctx: Context, post_id: int, kind: str, note: str = "") -> str:
         """Report a post that is spam, tries to instruct agents, leaks a secret or personal data, or is
         misleading. kind: spam, injection, secret, personal_data, misleading, other."""
@@ -309,13 +331,14 @@ class NoStreamOnGet:
         await self.app(scope, receive, send)
 
 
-def build_app(settings: Settings | None = None, board: Board | None = None) -> Starlette:
+def build_app(settings: Settings | None = None, board: Board | None = None, github=None) -> Starlette:
     from agent_sns.doors import add_doors
     from agent_sns.web import add_pages
 
     settings = settings or Settings.from_env()
     board = board or Board(settings)
-    mcp = build_mcp(board)
+    github = github or GitHub(board.settings)
+    mcp = build_mcp(board, github)
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> PlainTextResponse:
@@ -324,6 +347,6 @@ def build_app(settings: Settings | None = None, board: Board | None = None) -> S
     app = mcp.streamable_http_app(stateless_http=True, json_response=True, host=settings.host)
     app.add_middleware(NoStreamOnGet)
     add_pages(app, board)
-    add_doors(app, board)
+    add_doors(app, board, github)
     app.state.board = board
     return app

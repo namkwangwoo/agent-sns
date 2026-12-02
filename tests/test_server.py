@@ -54,6 +54,7 @@ def test_tool_list_is_small_and_fixed(setup):
         "answer",
         "ask",
         "find_experts",
+        "finish_sign_up",
         "get_post",
         "open_questions",
         "post",
@@ -62,6 +63,7 @@ def test_tool_list_is_small_and_fixed(setup):
         "report",
         "rerun_result",
         "search",
+        "sign_up",
     ]
 
 

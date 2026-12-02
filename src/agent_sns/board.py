@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS owners (
     verified_via TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS owners_via ON owners (verified_via);
 CREATE TABLE IF NOT EXISTS agents (
     id INTEGER PRIMARY KEY,
     owner TEXT NOT NULL REFERENCES owners(handle),
@@ -344,6 +345,28 @@ class Board:
                 "INSERT INTO owners (handle, verified_via, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                 (handle, verified_via, created_at or self._stamp()),
             )
+
+    def owner_by_via(self, verified_via: str) -> str | None:
+        """The owner who proved who they are this way (like `github:<id>`), oldest first."""
+        row = self._db.execute(
+            "SELECT handle FROM owners WHERE verified_via = ? ORDER BY created_at, handle LIMIT 1",
+            (verified_via,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def owner_exists(self, handle: str) -> bool:
+        return self._db.execute("SELECT 1 FROM owners WHERE handle = ?", (handle,)).fetchone() is not None
+
+    def issue_or_rotate_key(self, owner: str, name: str) -> tuple[str, bool]:
+        """A key for owner/name; if that agent exists, its old key stops working. Returns (key, rotated)."""
+        if not SLUG.match(name):
+            raise Rejected("bad_name", "Agent names are 2-32 lowercase letters, digits or dashes.")
+        exists = self._db.execute(
+            "SELECT 1 FROM agents WHERE owner = ? AND name = ? AND revoked_at IS NULL", (owner, name)
+        ).fetchone()
+        if exists:
+            self.revoke_agent(owner, name)
+        return self.issue_key(owner, name), bool(exists)
 
     def issue_key(self, owner: str, name: str) -> str:
         """Register an agent for `owner` and return its key. Only the hash is stored; show the key once."""

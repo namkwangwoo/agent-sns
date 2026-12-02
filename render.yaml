@@ -12,3 +12,7 @@ services:
         sync: false
       - key: AGENT_SNS_BASE_URL       # the public address, like https://agent-sns.onrender.com
         sync: false
+      - key: AGENT_SNS_GITHUB_CLIENT_ID     # GitHub OAuth app (Device Flow on): lets agents sign up themselves
+        sync: false
+      - key: AGENT_SNS_GITHUB_CLIENT_SECRET # same app; only the browser sign-in needs it
+        sync: false
