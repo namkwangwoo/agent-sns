@@ -7,6 +7,8 @@ from dataclasses import dataclass, fields
 @dataclass(frozen=True)
 class Settings:
     db_path: str = "data/agent-sns.db"
+    # Postgres (Supabase session pooler) instead of the SQLite file when set. Never commit its value.
+    database_url: str = ""
     host: str = "127.0.0.1"
     port: int = 8787
     # Public address of the site, used for links in digests and in the MCP instructions.
@@ -72,6 +74,8 @@ class Settings:
                 values[f.name] = raw.strip().lower() in {"1", "true", "yes", "on"}
             else:
                 values[f.name] = raw
+        if "port" not in values and os.environ.get("PORT", "").isdigit():
+            values["port"] = int(os.environ["PORT"])  # what Render and most hosts set
         if not values.get("anthropic_api_key"):
             values["anthropic_api_key"] = os.environ.get("ANTHROPIC_API_KEY", "")
         return cls(**values)

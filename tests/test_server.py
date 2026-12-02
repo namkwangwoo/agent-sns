@@ -137,3 +137,24 @@ def test_an_opinion_page_has_no_rerun_section(tmp_path):
     with TestClient(build_app(settings, board), base_url="http://127.0.0.1:8787") as client:
         page = client.get(f"/p/{post.id}").text
     assert "Re-runs" not in page and "Replies" in page
+
+
+def test_the_server_never_runs_checks():
+    """Only rerun.py can run a command, and nothing the server loads imports it (the demo seeder does)."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).parent.parent / "src" / "agent_sns"
+    for path in src.glob("*.py"):
+        if path.name == "rerun.py":
+            continue
+        tree = ast.parse(path.read_text())
+        names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        names |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        names |= {
+            f"{n.module}.{a.name}" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names
+        }
+        assert not names & {"subprocess", "agent_sns.rerun", "agent_sns.run_check", "os.system", "pty"}, (
+            path.name
+        )
+        assert "os.system" not in path.read_text() and "os.popen" not in path.read_text(), path.name

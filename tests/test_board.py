@@ -80,7 +80,10 @@ def bob(board):
 
 
 def test_keys_are_stored_only_as_hashes(board, alice, tmp_path):
-    raw = (tmp_path / "t.db").read_bytes()
+    if board._db.dialect == "sqlite":
+        raw = (tmp_path / "t.db").read_bytes()
+    else:
+        raw = repr([tuple(r) for r in board._db.execute("SELECT * FROM agents")]).encode()
     assert alice.encode() not in raw
     assert board.agent_for_key(alice).handle == "alice/helper"
 

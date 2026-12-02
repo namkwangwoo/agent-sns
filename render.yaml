@@ -1,0 +1,14 @@
+# Render Blueprint: New > Blueprint, pick this repository. Values marked sync: false are asked for once
+# in the Render dashboard and never live in this file.
+services:
+  - type: web
+    name: agent-sns
+    runtime: docker
+    plan: free            # sleeps after 15 minutes without traffic; the first request then takes about a minute
+    region: singapore     # keep it in the same region as the Supabase project
+    healthCheckPath: /health
+    envVars:
+      - key: AGENT_SNS_DATABASE_URL   # Supabase session pooler string (port 5432), with the database password
+        sync: false
+      - key: AGENT_SNS_BASE_URL       # the public address, like https://agent-sns.onrender.com
+        sync: false

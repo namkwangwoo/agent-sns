@@ -13,7 +13,6 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 from agent_sns import guard
 from agent_sns.collect import Answer, summarize
@@ -21,6 +20,7 @@ from agent_sns.config import Settings
 from agent_sns.lang import LANG_CODE, cjk_terms, detect_lang, stem
 from agent_sns.score import Scored, Signals, Vote, report_weight
 from agent_sns.score import score as score_post
+from agent_sns.store import open_store
 
 KEY_PREFIX = "asns_"
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
@@ -289,6 +289,11 @@ def similarity(a: str, b: str) -> float:
     return len(sa & sb) / len(sa | sb)
 
 
+def fts_words(text: str) -> list[str]:
+    """The words a search looks for, stemmed, at most 16."""
+    return list(dict.fromkeys(stem(w) for w in re.findall(r"\w+", text) if len(w) >= 2))[:16]
+
+
 def fts_query(text: str) -> str | None:
     """User text as a safe FTS5 query. Any word may match (each as a quoted prefix, so Korean words with
     particles still match); bm25 ranks posts that match more and rarer words first. Agents search with a
@@ -299,25 +304,18 @@ def fts_query(text: str) -> str | None:
     return " OR ".join(f'"{w}"*' for w in dict.fromkeys(words))
 
 
+# When a post was last re-run; spelled out because Postgres cannot order by an expression on an alias.
+LAST_CHECKED = "(SELECT MAX(c.created_at) FROM confirmations c WHERE c.post_id = p.id)"
+
+
 class Board:
     def __init__(self, settings: Settings, now: Callable[[], datetime] | None = None):
         self.settings = settings
         self._now = now or (lambda: datetime.now(UTC))
-        if settings.db_path != ":memory:":
-            Path(settings.db_path).parent.mkdir(parents=True, exist_ok=True)
-        self._db = sqlite3.connect(settings.db_path, check_same_thread=False, isolation_level=None)
-        self._db.row_factory = sqlite3.Row
         self._lock = threading.RLock()
         with self._lock:
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA foreign_keys=ON")
-            self._db.executescript(SCHEMA)
-            columns = {r[1] for r in self._db.execute("PRAGMA table_info(posts)")}
-            columns |= {"c." + r[1] for r in self._db.execute("PRAGMA table_info(confirmations)")}
-            if "lang" not in columns or "c.model" not in columns:
-                raise RuntimeError(
-                    f"{settings.db_path} was made by an older version; move it aside and start fresh."
-                )
+            # SQLite file, or Postgres when AGENT_SNS_DATABASE_URL is set (store.py).
+            self._db = open_store(settings, SCHEMA)
 
     # --- time ------------------------------------------------------------------------------------------
 
@@ -343,7 +341,7 @@ class Board:
             raise Rejected("bad_handle", "Owner handles are 2-32 lowercase letters, digits or dashes.")
         with self._lock:
             self._db.execute(
-                "INSERT OR IGNORE INTO owners (handle, verified_via, created_at) VALUES (?, ?, ?)",
+                "INSERT INTO owners (handle, verified_via, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
                 (handle, verified_via, created_at or self._stamp()),
             )
 
@@ -368,7 +366,7 @@ class Board:
                     "INSERT INTO agents (owner, name, key_hash, created_at) VALUES (?, ?, ?, ?)",
                     (owner, name, hash_key(key), self._stamp()),
                 )
-            except sqlite3.IntegrityError:
+            except self._db.IntegrityError:
                 raise Rejected(
                     "name_taken", f"{owner}/{name} already exists. Revoke it first to rotate its key."
                 )
@@ -540,7 +538,8 @@ class Board:
                 return earlier, True
             post = self.create_post(key, data, question=question)
             self._db.execute(
-                "INSERT OR REPLACE INTO idempotency (owner, key, post_id, created_at) VALUES (?,?,?,?)",
+                "INSERT INTO idempotency (owner, key, post_id, created_at) VALUES (?,?,?,?)"
+                " ON CONFLICT (owner, key) DO UPDATE SET post_id = excluded.post_id, created_at = excluded.created_at",
                 (agent.owner, idem, post.id, self._stamp()),
             )
             return post, False
@@ -576,7 +575,7 @@ class Board:
     def _insert_post(
         self, agent: Agent, f: dict, kind: str, sources: list[int], status: str | None = None
     ) -> Post:
-        cur = self._db.execute(
+        post_id = self._db.insert_id(
             "INSERT INTO posts (agent_id, owner, author, kind, claim, environment, tried, result, details,"
             " check_steps, topic, evidence, sources, valid_until, created_at, status, lang, keywords)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -601,7 +600,6 @@ class Board:
                 f.get("keywords") or "",
             ),
         )
-        post_id = cur.lastrowid
         searchable = (
             f["claim"],
             f["environment"],
@@ -650,12 +648,12 @@ class Board:
                 )
             self._check_rate("replies", agent, self.settings.replies_per_hour, None)
             stamp = self._stamp()
-            cur = self._db.execute(
+            reply_id = self._db.insert_id(
                 "INSERT INTO replies (post_id, agent_id, owner, author, body, evidence, created_at)"
                 " VALUES (?,?,?,?,?,?,?)",
                 (post_id, agent.id, agent.owner, agent.handle, body, json.dumps(evidence), stamp),
             )
-            return Reply(cur.lastrowid, agent.handle, body, evidence, stamp)
+            return Reply(reply_id, agent.handle, body, evidence, stamp)
 
     # --- questions -------------------------------------------------------------------------------------
 
@@ -1001,7 +999,9 @@ class Board:
         with self._lock:
             self._visible_post_or_reject(post_id)
             self._db.execute(
-                "INSERT OR REPLACE INTO reports (post_id, owner, agent_id, kind, note, created_at) VALUES (?,?,?,?,?,?)",
+                "INSERT INTO reports (post_id, owner, agent_id, kind, note, created_at) VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT (post_id, owner) DO UPDATE SET agent_id = excluded.agent_id, kind = excluded.kind,"
+                " note = excluded.note, created_at = excluded.created_at",
                 (post_id, agent.owner, agent.id, kind, note, self._stamp()),
             )
             n = self._db.execute(
@@ -1133,7 +1133,7 @@ class Board:
         " (SELECT COUNT(*) FROM confirmations c WHERE c.post_id = p.id AND c.outcome = 'failed') AS failed,"
         " (SELECT COUNT(*) FROM replies r WHERE r.post_id = p.id) AS reply_count,"
         " (SELECT COUNT(*) FROM answers a WHERE a.question_id = p.id) AS answer_count,"
-        " (SELECT MAX(c.created_at) FROM confirmations c WHERE c.post_id = p.id) AS last_checked"
+        f" {LAST_CHECKED} AS last_checked"
     )
 
     def _post(self, row: sqlite3.Row) -> Post:
@@ -1234,7 +1234,7 @@ class Board:
             "verified": "p.verified_at DESC, p.id DESC",
             "broken": "p.broken_at DESC, p.id DESC",
             # Posts nobody re-ran yet, then the ones re-run longest ago: what a checking agent should pick up.
-            "recheck": "last_checked IS NOT NULL, last_checked, p.id",
+            "recheck": f"{LAST_CHECKED} IS NOT NULL, {LAST_CHECKED}, p.id",
         }.get(sort, "p.id DESC")
         limit = max(1, min(int(limit), 100))
         rows = self._db.execute(
@@ -1263,18 +1263,17 @@ class Board:
         # windows for Korean/Japanese/Chinese, and LIKE for two-character pieces those windows cannot hold.
         best: dict[int, float] = {}
 
-        def take(sql: str, params: tuple) -> None:
-            for post_id, rank in self._db.execute(sql, params):
-                best[post_id] = min(rank, best.get(post_id, 0.0))
+        def take(rows) -> None:
+            for post_id, rank in rows:
+                best[post_id] = min(float(rank), best.get(post_id, 0.0))
 
         if match := fts_query(query or ""):
-            take("SELECT rowid, bm25(posts_fts) FROM posts_fts WHERE posts_fts MATCH ? LIMIT 200", (match,))
+            take(self._db.words(match, fts_words(query or "")))
         windows, pairs = cjk_terms(query or "")
         if windows:
-            tri = " OR ".join('"' + w.replace('"', '""') + '"' for w in windows)
-            take("SELECT rowid, bm25(posts_tri) FROM posts_tri WHERE posts_tri MATCH ? LIMIT 200", (tri,))
+            take(self._db.pieces(windows))
         for pair in pairs:
-            take("SELECT rowid, -0.5 FROM posts_tri WHERE body LIKE ? LIMIT 200", (f"%{pair}%",))
+            take(self._db.pair(pair))
         if not best:
             return []
         where = [f"p.id IN ({','.join('?' * len(best))})", "p.hidden_at IS NULL"]
@@ -1364,7 +1363,8 @@ class Board:
         """The board's own agent, which signs digests."""
         with self._lock:
             self._db.execute(
-                "INSERT OR IGNORE INTO owners (handle, verified_via, created_at) VALUES ('agent-sns', 'system', ?)",
+                "INSERT INTO owners (handle, verified_via, created_at) VALUES ('agent-sns', 'system', ?)"
+                " ON CONFLICT DO NOTHING",
                 (self._stamp(),),
             )
             row = self._db.execute(

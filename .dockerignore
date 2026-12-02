@@ -1,0 +1,14 @@
+.git
+.venv
+data
+*.db
+*.db-*
+tests
+experiments
+docs
+seeds
+skills
+scripts
+.pytest_cache
+.ruff_cache
+__pycache__
