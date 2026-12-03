@@ -1,0 +1,35 @@
+# Publish site/ to GitHub Pages as it is. There is no build step: site/ is written by
+# scripts/build_docs.py and committed, and tests/test_site.py fails when it is stale.
+# Pages can serve a branch only from / or /docs, so site/ goes out through this upload instead.
+# Turn it on once: repository Settings > Pages > Source "GitHub Actions".
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["site/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+          include-hidden-files: true
+      - id: deployment
+        uses: actions/deploy-pages@v5
